@@ -48,6 +48,11 @@ Rectangle {
     property double myAcc: -1
     property string myState: "GNSS off"
     property var myRows: []
+    property string gnssInfo: ""
+    property string gnssQuality: ""
+    property bool myWarn: false
+    readonly property double accuracyWarnMetres: 5.0
+    readonly property int staleWarnSeconds: 30
 
     // pin at map centre
     property bool hasPin: false
@@ -56,6 +61,17 @@ Rectangle {
     property var pinRows: []
     property string pinState: "No pin dropped"
     property string deltaText: ""
+    property string pinStamp: ""
+
+    // target / convert
+    property bool hasTarget: false
+    property double targetLat: 0
+    property double targetLon: 0
+    property var targetRows: []
+    property string targetDeltaText: ""
+    property string targetStamp: ""
+    property bool crsTouched: false
+    readonly property string targetLayerName: "COORD Target"
 
     // pin picking: target sits at the map centre, the map stays movable,
     // OK captures the centre
@@ -63,6 +79,7 @@ Rectangle {
     property double pinMarkerX: 0
     property double pinMarkerY: 0
     property string pendingCoords: ""
+    property string pendingDeltaText: ""
 
     // ---------------------------------------------------------------- helpers
 
@@ -103,16 +120,17 @@ Rectangle {
         darkTheme = dark;
     }
 
-    // ---------------------------------------------------------- pin marker
+    // ------------------------------------------------------- map markers
 
     readonly property string pinLayerName: "COORD Pin"
 
-    // The pin is drawn as a temporary, session-only memory layer (one point
-    // in WGS 84) so it is visible on the map while you pan and zoom, with the
-    // dialog closed too. Nothing is saved to the project file.
-    function removePinMarker() {
+    // Markers are drawn as temporary, session-only memory layers (one point
+    // in WGS 84) so they are visible on the map while you pan and zoom, with
+    // the dialog closed too. Nothing is saved to the project file.
+
+    function removeMarkerLayer(layerName) {
         try {
-            var old = qgisProject.mapLayersByName(pinLayerName);
+            var old = qgisProject.mapLayersByName(layerName);
             for (var i = 0; i < old.length; i++) {
                 ProjectUtils.removeMapLayer(qgisProject, old[i]);
             }
@@ -121,24 +139,40 @@ Rectangle {
         }
     }
 
-    function showPinMarker(lat, lon) {
-        removePinMarker();
+    function addPointMarker(layerName, lat, lon) {
+        removeMarkerLayer(layerName);
         try {
             var json = JSON.stringify({
                 type: "FeatureCollection",
                 features: [{
                     type: "Feature",
-                    properties: { label: "Pin" },
+                    properties: { label: layerName },
                     geometry: { type: "Point", coordinates: [lon, lat] }
                 }]
             });
             var wgs = CoordinateReferenceSystemUtils.wgs84Crs();
-            var layer = LayerUtils.memoryLayerFromJsonString(pinLayerName, json, wgs);
+            var layer = LayerUtils.memoryLayerFromJsonString(layerName, json, wgs);
             if (!layer) return;
             ProjectUtils.addMapLayer(qgisProject, layer);
         } catch (e) {
             // marker is a convenience: the numeric readout still works
         }
+    }
+
+    function removePinMarker() {
+        removeMarkerLayer(pinLayerName);
+    }
+
+    function showPinMarker(lat, lon) {
+        addPointMarker(pinLayerName, lat, lon);
+    }
+
+    function removeTargetMarker() {
+        removeMarkerLayer(targetLayerName);
+    }
+
+    function showTargetMarker(lat, lon) {
+        addPointMarker(targetLayerName, lat, lon);
     }
 
     // QgsPoint is a value type: x/y are properties in QML, but accept the
@@ -177,6 +211,33 @@ Rectangle {
         }
     }
 
+    // Grid CRS used for grid deltas/azimuths: PRS 92 PTM where covered,
+    // WGS 84 UTM otherwise.
+    function gridFor(lat, lon) {
+        var zone = Coords.ptmZone(lon);
+        if (zone > 0) return { epsg: "EPSG:" + (3120 + zone), label: "PRS 92 PTM Z" + zone };
+        return { epsg: "EPSG:" + Coords.utmEpsg(lon, lat), label: "WGS 84 " + Coords.utmLabel(lon, lat) };
+    }
+
+    // Grid delta/azimuth from point 1 to point 2, using the grid of the
+    // FROM point. Returns { dist, az, dE, dN, grid } or null.
+    function deltaInfo(lat1, lon1, lat2, lon2) {
+        var g = gridFor(lat1, lon1);
+        var a = reprojectFromWgs84(lat1, lon1, g.epsg);
+        var b = reprojectFromWgs84(lat2, lon2, g.epsg);
+        if (!a || !b) return null;
+        var dE = b.x - a.x;
+        var dN = b.y - a.y;
+        var dist = Math.sqrt(dE * dE + dN * dN);
+        var az = (Math.atan2(dE, dN) * 180 / Math.PI + 360) % 360;
+        if (!isFinite(dist) || !isFinite(az)) return null;
+        return { dist: dist, az: az, dE: dE, dN: dN, grid: g.label };
+    }
+
+    function signedCoord(v) {
+        return (v >= 0 ? "+" : "-") + Coords.formatCoord(Math.abs(v));
+    }
+
     // All display lines for one WGS 84 point.
     function buildRows(lat, lon) {
         var rows = [];
@@ -199,6 +260,13 @@ Rectangle {
             label: "Grid · WGS 84 " + Coords.utmLabel(lon, lat),
             value: utm ? Coords.formatGrid(utm.x, utm.y) : "not available"
         });
+        var utmCs = Coords.utmConvergenceScale(lat, lon);
+        if (utmCs) {
+            rows.push({
+                label: "γ / k · " + Coords.utmLabel(lon, lat),
+                value: "γ " + Coords.formatConvergenceSigned(utmCs.gamma) + "  ·  k " + Coords.formatScaleFactor(utmCs.k)
+            });
+        }
 
         var zone = Coords.ptmZone(lon);
         if (zone > 0) {
@@ -210,8 +278,36 @@ Rectangle {
         } else {
             rows.push({ label: "Grid · PRS 92 PTM", value: "outside zones (116–126°E)" });
         }
+        var ptmCs = Coords.ptmConvergenceScale(lat, lon);
+        if (zone > 0 && ptmCs) {
+            rows.push({
+                label: "γ / k · PTM Z" + ptmCs.zone,
+                value: "γ " + Coords.formatConvergenceSigned(ptmCs.gamma) + "  ·  k " + Coords.formatScaleFactor(ptmCs.k)
+            });
+        }
 
         return rows;
+    }
+
+    // --------------------------------------------------------- clipboard stamps
+
+    function two(n) {
+        return n < 10 ? "0" + n : String(n);
+    }
+
+    function nowStamp() {
+        var d = new Date();
+        return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate())
+            + " " + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
+    }
+
+    function myFixStamp() {
+        var s = nowStamp();
+        if (hasFix) {
+            if (myAcc >= 0) s += " · ±" + myAcc.toFixed(3) + " m";
+            if (gnssQuality !== "") s += " · " + gnssQuality;
+        }
+        return s;
     }
 
     // ------------------------------------------------------------- live GNSS
@@ -228,7 +324,11 @@ Rectangle {
             hasFix = false;
             myState = "unavailable";
             myRows = [];
+            gnssInfo = "";
+            gnssQuality = "";
+            myWarn = false;
             updateDelta();
+            updateTargetDelta();
             return;
         }
 
@@ -242,7 +342,11 @@ Rectangle {
             hasFix = false;
             myState = "GNSS off";
             myRows = [];
+            gnssInfo = "";
+            gnssQuality = "";
+            myWarn = false;
             updateDelta();
+            updateTargetDelta();
             return;
         }
 
@@ -256,7 +360,11 @@ Rectangle {
             hasFix = false;
             myState = "waiting for fix…";
             myRows = [];
+            gnssInfo = "";
+            gnssQuality = "";
+            myWarn = false;
             updateDelta();
+            updateTargetDelta();
             return;
         }
 
@@ -265,8 +373,48 @@ Rectangle {
         myAcc = pi.haccValid ? Number(pi.hacc) : -1;
         hasFix = true;
         myState = myAcc >= 0 ? "live · ±" + myAcc.toFixed(2) + " m" : "live";
+
+        // GNSS quality strip: quality, satellites, HDOP, elevation ± accuracy,
+        // and a "stale" flag when the fix timestamp is old.
+        var parts = [];
+        var quality = "";
+        var age = NaN;
+        try {
+            quality = String(pi.qualityDescription || "").trim();
+            if (quality === "") quality = String(pi.fixStatusDescription || "").trim();
+        } catch (eq) {
+            quality = "";
+        }
+        try {
+            var sats = pi.satellitesUsed;
+            if (typeof sats === "number" && isFinite(sats) && sats > 0) parts.push(sats + " sats");
+        } catch (es) {}
+        try {
+            var hdop = pi.hdop;
+            if (typeof hdop === "number" && isFinite(hdop) && hdop > 0) parts.push("HDOP " + hdop.toFixed(2));
+        } catch (eh) {}
+        try {
+            if (pi.elevationValid && typeof pi.elevation === "number" && isFinite(pi.elevation)) {
+                var elev = "elev " + Number(pi.elevation).toFixed(2) + " m";
+                if (pi.vaccValid && typeof pi.vacc === "number" && isFinite(pi.vacc)) {
+                    elev += " ± " + Math.abs(Number(pi.vacc)).toFixed(2) + " m";
+                }
+                parts.push(elev);
+            }
+        } catch (ev) {}
+        try {
+            if (pi.utcDateTime) age = (Date.now() - pi.utcDateTime.getTime()) / 1000;
+        } catch (ea) {
+            age = NaN;
+        }
+        if (isFinite(age) && age > staleWarnSeconds) parts.push("stale");
+        gnssInfo = parts.join(" · ");
+        gnssQuality = quality;
+        myWarn = (myAcc >= 0 && myAcc > accuracyWarnMetres) || (age > staleWarnSeconds);
+
         myRows = buildRows(myLat, myLon);
         updateDelta();
+        updateTargetDelta();
     }
 
     // ------------------------------------------------------------------- pin
@@ -331,11 +479,22 @@ Rectangle {
     function refreshPending() {
         if (!picking) {
             pendingCoords = "";
+            pendingDeltaText = "";
             return;
         }
         updatePinIndicatorPosition();
         var c = mapCentreWgs84();
         pendingCoords = c ? Coords.formatDD2(c.lat, c.lon) : "map centre not convertible to WGS 84";
+        if (c && hasFix) {
+            var d = deltaInfo(myLat, myLon, c.lat, c.lon);
+            pendingDeltaText = d
+                ? "To target: " + Coords.formatDistance3(d.dist)
+                  + " · Az " + Coords.formatAzimuthDms(d.az)
+                  + " · " + Coords.formatQuadrantBearing(d.az)
+                : "";
+        } else {
+            pendingDeltaText = "";
+        }
     }
 
     function startPicking() {
@@ -347,12 +506,14 @@ Rectangle {
     function cancelPicking() {
         picking = false;
         pendingCoords = "";
+        pendingDeltaText = "";
         setStatus("Pin not changed.");
     }
 
     function confirmPin() {
         picking = false;
         pendingCoords = "";
+        pendingDeltaText = "";
         dropPin();
     }
 
@@ -392,6 +553,7 @@ Rectangle {
         hasPin = true;
         pinRows = buildRows(pinLat, pinLon);
         pinState = "pinned at map centre";
+        pinStamp = nowStamp() + (gnssQuality !== "" ? " · " + gnssQuality : "");
         showPinMarker(pinLat, pinLon);
         updateDelta();
         setStatus("Pin dropped.");
@@ -401,6 +563,7 @@ Rectangle {
         hasPin = false;
         pinRows = [];
         pinState = "No pin dropped";
+        pinStamp = "";
         deltaText = "";
         removePinMarker();
         setStatus("Pin cleared.");
@@ -411,17 +574,130 @@ Rectangle {
             deltaText = "";
             return;
         }
-        var d = Coords.distanceMeters(pinLat, pinLon, myLat, myLon);
-        var b = Coords.bearingDeg(pinLat, pinLon, myLat, myLon);
-        deltaText = "Pin → my location: " + Coords.formatDistance(d) + " · bearing " + Coords.formatBearing(b);
+        var d = deltaInfo(pinLat, pinLon, myLat, myLon);
+        if (!d) {
+            deltaText = "";
+            return;
+        }
+        deltaText = "Pin → you: " + Coords.formatDistance3(d.dist)
+            + " · Az " + Coords.formatAzimuthDms(d.az)
+            + "\nBearing " + Coords.formatQuadrantBearing(d.az)
+            + " · ΔE " + signedCoord(d.dE) + "  ΔN " + signedCoord(d.dN)
+            + " (" + d.grid + ")";
+    }
+
+    // ------------------------------------------------------ target / convert
+
+    function updateTargetDelta() {
+        if (!hasTarget) {
+            targetDeltaText = "";
+            return;
+        }
+        if (!hasFix) {
+            targetDeltaText = "";
+            return;
+        }
+        var d = deltaInfo(myLat, myLon, targetLat, targetLon);
+        if (!d) {
+            targetDeltaText = "";
+            return;
+        }
+        targetDeltaText = "From you: " + Coords.formatDistance3(d.dist)
+            + " · Az " + Coords.formatAzimuthDms(d.az)
+            + "\nBearing " + Coords.formatQuadrantBearing(d.az)
+            + " · ΔE " + signedCoord(d.dE) + "  ΔN " + signedCoord(d.dN)
+            + " (" + d.grid + ")";
+    }
+
+    function goToInput() {
+        var text = String(inputField.text || "").replace(/^\s+|\s+$/g, "");
+        if (text === "") {
+            setStatus("Type a coordinate first.");
+            return;
+        }
+        var idx = inputCrsCombo.currentIndex;
+        var lat = NaN, lon = NaN;
+        if (idx === 0) {
+            var ll = Coords.parseLatLon(text);
+            if (!ll) {
+                setStatus("Could not read that as lat, lon (DD or DMS).");
+                return;
+            }
+            lat = Number(ll.lat);
+            lon = Number(ll.lon);
+        } else {
+            var pair = Coords.parseGridPair(text);
+            if (!pair) {
+                setStatus("Could not read that as E, N.");
+                return;
+            }
+            var epsg = idx === 6 ? 32651 : (3120 + idx);   // indices 1..5 = PTM Z1..Z5, 6 = UTM 51N
+            try {
+                var out = GeometryUtils.reprojectPoint(GeometryUtils.point(pair.easting, pair.northing),
+                            CoordinateReferenceSystemUtils.fromDescription("EPSG:" + epsg),
+                            CoordinateReferenceSystemUtils.wgs84Crs());
+                lon = ptX(out);
+                lat = ptY(out);
+            } catch (e) {
+                lat = NaN;
+                lon = NaN;
+            }
+            if (!isFinite(lat) || !isFinite(lon)) {
+                setStatus("Could not convert E/N to WGS 84.");
+                return;
+            }
+        }
+        if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+            setStatus("Coordinate out of range.");
+            return;
+        }
+        targetLat = lat;
+        targetLon = lon;
+        hasTarget = true;
+        targetRows = buildRows(lat, lon);
+        targetStamp = nowStamp();
+        showTargetMarker(lat, lon);
+        updateTargetDelta();
+        setStatus("Target set.");
+    }
+
+    function useTargetAsPin() {
+        if (!hasTarget) return;
+        pinLat = targetLat;
+        pinLon = targetLon;
+        hasPin = true;
+        pinRows = buildRows(pinLat, pinLon);
+        pinState = "pinned at target";
+        pinStamp = targetStamp;
+        showPinMarker(pinLat, pinLon);
+        removeTargetMarker();
+        hasTarget = false;
+        targetRows = [];
+        targetDeltaText = "";
+        targetStamp = "";
+        updateDelta();
+        setStatus("Pin set from target.");
+    }
+
+    function clearTarget() {
+        hasTarget = false;
+        targetRows = [];
+        targetDeltaText = "";
+        targetStamp = "";
+        removeTargetMarker();
+        setStatus("Target cleared.");
     }
 
     // ---------------------------------------------------------------- copy
 
-    function copyRows(title, rows) {
+    function copyRows(title, rows, stamp) {
         if (!rows || rows.length === 0) return;
         var lines = [title];
         for (var i = 0; i < rows.length; i++) lines.push(rows[i].label + ": " + rows[i].value);
+        if (typeof stamp === "string" && stamp !== "") {
+            lines.push("");
+            lines.push(String(stamp));
+        }
         try {
             clipper.text = lines.join("\n");
             clipper.selectAll();
@@ -438,13 +714,21 @@ Rectangle {
         detectDarkTheme();
         refreshGnss();
         refreshPending();
+        if (hasTarget) updateTargetDelta();
     }
 
     function show() {
         visible = true;
         picking = false;
         pendingCoords = "";
+        pendingDeltaText = "";
         detectDarkTheme();
+        if (!crsTouched) {
+            var c0 = mapCentreWgs84();
+            var z0 = c0 ? Coords.ptmZone(c0.lon) : 0;
+            inputCrsCombo.currentIndex = z0 > 0 ? z0 : 6;
+        }
+        if (hasTarget) updateTargetDelta();
         statusText = "Press \"Drop pin…\", move the map, then OK to capture.";
         refreshGnss();
         gnssTimer.restart();
@@ -454,6 +738,7 @@ Rectangle {
         visible = false;
         picking = false;
         pendingCoords = "";
+        pendingDeltaText = "";
         gnssTimer.stop();
     }
 
@@ -617,6 +902,15 @@ Rectangle {
                                 }
                             }
 
+                            Label {
+                                Layout.fillWidth: true
+                                visible: overlay.gnssInfo !== ""
+                                text: overlay.gnssInfo
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                                color: overlay.myWarn ? (overlay.darkTheme ? "#FFB74D" : "#B26A00") : overlay.secondaryTextColor
+                            }
+
                             Repeater {
                                 model: overlay.myRows
                                 delegate: RowLayout {
@@ -655,7 +949,7 @@ Rectangle {
                                 enabled: overlay.myRows.length > 0
                                 topPadding: 4
                                 bottomPadding: 4
-                                onClicked: overlay.copyRows("My location", overlay.myRows)
+                                onClicked: overlay.copyRows("My location", overlay.myRows, overlay.myFixStamp())
                             }
                         }
                     }
@@ -751,7 +1045,7 @@ Rectangle {
                                     enabled: overlay.pinRows.length > 0
                                     topPadding: 4
                                     bottomPadding: 4
-                                    onClicked: overlay.copyRows("Pin (map centre)", overlay.pinRows)
+                                    onClicked: overlay.copyRows("Pin (map centre)", overlay.pinRows, overlay.pinStamp)
                                 }
 
                                 Button {
@@ -760,6 +1054,141 @@ Rectangle {
                                     topPadding: 4
                                     bottomPadding: 4
                                     onClicked: overlay.clearPin()
+                                }
+                            }
+                        }
+                    }
+
+                    // -- target / convert -------------------------------------
+                    Rectangle {
+                        Layout.fillWidth: true
+                        radius: 8
+                        color: overlay.panelColor
+                        border.width: 1
+                        border.color: overlay.panelBorderColor
+                        implicitHeight: targetCol.implicitHeight + 16
+
+                        ColumnLayout {
+                            id: targetCol
+                            x: 8
+                            y: 8
+                            width: parent.width - 16
+                            spacing: 4
+
+                            RowLayout {
+                                Layout.fillWidth: true
+
+                                Label {
+                                    text: "Target / convert"
+                                    font.bold: true
+                                    color: overlay.textColor
+                                    Layout.fillWidth: true
+                                }
+
+                                Label {
+                                    visible: overlay.hasTarget
+                                    text: "COORD Target"
+                                    font.pixelSize: 11
+                                    color: overlay.secondaryTextColor
+                                }
+                            }
+
+                            TextField {
+                                id: inputField
+                                Layout.fillWidth: true
+                                font.pixelSize: 12
+                                placeholderText: "E N (grid)  or  lat, lon / DMS"
+                                onAccepted: overlay.goToInput()
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                ComboBox {
+                                    id: inputCrsCombo
+                                    Layout.fillWidth: true
+                                    font.pixelSize: 12
+                                    model: ["Geographic WGS 84 (DMS / DD)", "PRS 92 PTM Zone 1", "PRS 92 PTM Zone 2", "PRS 92 PTM Zone 3", "PRS 92 PTM Zone 4", "PRS 92 PTM Zone 5", "WGS 84 UTM 51N"]
+                                    onActivated: overlay.crsTouched = true
+                                }
+
+                                Button {
+                                    text: "Go"
+                                    topPadding: 4
+                                    bottomPadding: 4
+                                    onClicked: overlay.goToInput()
+                                }
+                            }
+
+                            Repeater {
+                                model: overlay.targetRows
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    Label {
+                                        text: modelData.label
+                                        font.pixelSize: 10
+                                        color: overlay.mutedTextColor
+                                        Layout.preferredWidth: 112
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        text: modelData.value
+                                        font.pixelSize: 12
+                                        color: overlay.textColor
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WrapAnywhere
+                                    }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: !overlay.hasTarget
+                                text: "Type a target coordinate and press Go — converts it to all formats, drops a COORD Target marker and shows distance/azimuth from you."
+                                font.pixelSize: 11
+                                color: overlay.faintTextColor
+                                wrapMode: Text.WordWrap
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: overlay.targetDeltaText !== ""
+                                text: overlay.targetDeltaText
+                                font.pixelSize: 11
+                                color: overlay.secondaryTextColor
+                                wrapMode: Text.WordWrap
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Button {
+                                    text: "Copy target"
+                                    enabled: overlay.targetRows.length > 0
+                                    topPadding: 4
+                                    bottomPadding: 4
+                                    onClicked: overlay.copyRows("Target", overlay.targetRows, overlay.targetStamp)
+                                }
+
+                                Button {
+                                    text: "Use as pin"
+                                    enabled: overlay.hasTarget
+                                    topPadding: 4
+                                    bottomPadding: 4
+                                    onClicked: overlay.useTargetAsPin()
+                                }
+
+                                Button {
+                                    text: "Clear"
+                                    enabled: overlay.hasTarget
+                                    topPadding: 4
+                                    bottomPadding: 4
+                                    onClicked: overlay.clearTarget()
                                 }
                             }
                         }
@@ -832,6 +1261,15 @@ Rectangle {
                 font.pixelSize: 12
                 color: overlay.secondaryTextColor
                 wrapMode: Text.WrapAnywhere
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: overlay.pendingDeltaText !== ""
+                text: overlay.pendingDeltaText
+                font.pixelSize: 11
+                color: overlay.secondaryTextColor
+                wrapMode: Text.WordWrap
             }
 
             RowLayout {

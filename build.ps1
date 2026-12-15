@@ -1,7 +1,7 @@
 # Builds dist/coord-readout-v<version>.zip with main.qml at the archive root,
 # which is what QField's plugin manager expects.
 param(
-    [string]$Version = "1.2.0"
+    [string]$Version = "1.3.0"
 )
 
 $ErrorActionPreference = "Stop"
