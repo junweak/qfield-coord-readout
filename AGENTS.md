@@ -2,7 +2,8 @@
 
 App-wide QField plugin (QML + JS only, no Python). Panel showing DMS, DD and
 grid coordinates of the live GNSS position and of a pin at the map centre, in
-WGS 84 and PRS 92. Pure readout: no layers, no files, no network.
+WGS 84 and PRS 92. Readout only: no files, no network; the pin is also shown
+as a session-only `COORD Pin` memory layer (never saved).
 
 ## Stack
 
@@ -22,7 +23,7 @@ WGS 84 and PRS 92. Pure readout: no layers, no files, no network.
 
 ```powershell
 node test/coords.test.js                                  # 37 assertions, no deps
-.\build.ps1 -Version 1.0.0                                # -> dist/coord-readout-v1.0.0.zip
+.\build.ps1 -Version 1.1.0                                # -> dist/coord-readout-v1.1.0.zip
 & "$env:LOCALAPPDATA\Programs\Python\Python313\Lib\site-packages\PySide6\qmllint.exe" main.qml qml\CoordReadoutDialog.qml
 ```
 
@@ -62,7 +63,13 @@ org.qfield.core" and "Unqualified access" warnings — inherent to QField plugin
   Q_INVOKABLE); pass CRS value types straight to `GeometryUtils`.
 - Don't cover the map with a tap catcher for the pin — the pin is the map
   centre, which leaves QField's own gestures untouched.
-- Don't write to the project, create layers, or request file/storage access —
-  this plugin is a pure readout.
+- Don't write to the project or request file/storage access — this plugin is a
+  pure readout. The only layer it may create is the session-only `COORD Pin`
+  memory layer (removed on Clear, never saved): keep it that way.
+- Theme colours come from `detectDarkTheme()`: `Application.styleHints.colorScheme`
+  first (mirrors QField's light/dark appearance), then
+  `platformUtilities.isSystemDarkTheme()`. Don't import `org.qfield.gui`/`QfTheme`
+  for colours; use the theme `color` properties on the overlay (`cardColor`,
+  `textColor`, ...).
 - Don't format coordinates with locale-dependent `toLocaleString`; the manual
   grouping in `js/coords.js` is deliberate so output is identical everywhere.

@@ -28,6 +28,15 @@ decimals, grid 3 decimals** with thousands separators.
 - **Pin** captures `mapCanvas.mapSettings.getCenter(true)` — the spot under the
   crosshair while the map is panned. When both a pin and a fix exist the panel
   shows the straight-line **distance and bearing from the pin to you**.
+  The pin is also **shown on the map** as a marker: dropping it adds a
+  session-only memory layer named `COORD Pin` (one point, WGS 84), which stays
+  visible while you pan, zoom and with the panel closed. **Clear** removes the
+  layer. It is never saved to the project.
+- **Theme-aware, slightly transparent panel** — the card and inner panels use
+  ~90 % opaque colours that follow QField's dark/light appearance (via
+  `Application.styleHints.colorScheme`, falling back to
+  `platformUtilities.isSystemDarkTheme()`), so text stays readable in either
+  theme while the map shows faintly through.
 - **Copy** puts the block (one line per datum / grid) on the clipboard.
 
 ## Requirements
@@ -44,11 +53,11 @@ decimals, grid 3 decimals** with thousands separators.
 
 1. QField → side dashboard → gear → **Plugins**
 2. **Install plugin from URL** → paste
-   `https://github.com/junweak/qfield-coord-readout/releases/latest/download/coord-readout-v1.0.0.zip`
+   `https://github.com/junweak/qfield-coord-readout/releases/latest/download/coord-readout-v1.1.0.zip`
 3. **Enable** the plugin in the list (installing disables it) and accept the
    prompt.
 
-**From file:** copy `dist/coord-readout-v1.0.0.zip` to the phone and pick it in
+**From file:** copy `dist/coord-readout-v1.1.0.zip` to the phone and pick it in
 the same Plugins screen.
 
 ## Use
@@ -57,8 +66,9 @@ the same Plugins screen.
 2. **My location** fills in as soon as the GNSS has a fix. If it says
    `GNSS off`, turn positioning on in QField first.
 3. To read a point you do not stand on: pan the map until the crosshair is on
-   it, wait for the map to settle, then **Drop pin here**. The pin keeps its
-   coordinates while you pan away; **Clear** removes it.
+   it, wait for the map to settle, then **Drop pin here**. A `COORD Pin` marker
+   appears on the map at that spot and the pin keeps its coordinates while you
+   pan away; **Clear** removes both the pin and its marker layer.
 4. **Copy my location** / **Copy pin** copy the formatted block.
 
 ## Notes and limits
@@ -78,7 +88,7 @@ the same Plugins screen.
 
 ```powershell
 node test/coords.test.js        # formatting + zone/geodesy unit tests (37 assertions)
-.\build.ps1 -Version 1.0.0      # -> dist/coord-readout-v1.0.0.zip
+.\build.ps1 -Version 1.1.0      # -> dist/coord-readout-v1.1.0.zip
 & "$env:LOCALAPPDATA\Programs\Python\Python313\Lib\site-packages\PySide6\qmllint.exe" main.qml qml\CoordReadoutDialog.qml
 ```
 

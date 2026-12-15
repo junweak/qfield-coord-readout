@@ -2,6 +2,26 @@
 
 ## Done
 
+- 2026-12-15 — v1.1.0: visible pin + theme-aware translucent panel
+  - **Pin marker on the map**: `dropPin()` now adds a session-only memory
+    layer `COORD Pin` (one point feature, WGS 84) via
+    `LayerUtils.memoryLayerFromJsonString` + `ProjectUtils.addMapLayer`, so
+    the pin is visible while panning/zooming and with the dialog closed.
+    `clearPin()` removes it (by layer name lookup, never a stale layer
+    reference, so project reloads cannot leave a dangling pointer).
+    `dropPin()` re-adds by replacing the old `COORD Pin` layer first.
+  - **Theme-aware, slightly transparent dialog**: `detectDarkTheme()` reads
+    `Application.styleHints.colorScheme` (QField sets it from its own
+    light/dark appearance, including forced choices) and falls back to
+    `platformUtilities.isSystemDarkTheme()`. Card and inner panels use
+    alpha-0.90 / 0.78–0.07 colours that follow the theme; all text colours
+    switched from hard-coded hex to overlay theme properties
+    (`cardColor`, `cardBorderColor`, `panelColor`, `panelBorderColor`,
+    `textColor`, `secondaryTextColor`, `mutedTextColor`, `faintTextColor`).
+    Re-checked while the panel is open (on every GNSS refresh tick).
+  - Tests unchanged: 37 assertions passing. qmllint clean (only expected
+    org.qfield.core / unqualified warnings).
+
 - 2026-12-15 — v1.0.0: Coord Readout plugin built end to end
   - New standalone QField plugin (`coord-readout`), installed alongside DXF
     Overlay, independent repo/release.
@@ -32,8 +52,11 @@
 ## Next
 
 - Install on the phone from
-  `https://github.com/junweak/qfield-coord-readout/releases/latest/download/coord-readout-v1.0.0.zip`,
+  `https://github.com/junweak/qfield-coord-readout/releases/latest/download/coord-readout-v1.1.0.zip`,
   enable it, check the COORD button opens the panel.
+- Verify v1.1.0 on device: `COORD Pin` marker layer appears on Drop pin,
+  disappears on Clear; panel follows QField light/dark appearance and lets
+  the map show faintly through (90 % opacity).
 - Verify `GeometryUtils.reprojectPoint` returns a `QgsPoint` whose `x`/`y`
   read correctly in QML on QField 4.x (code accepts both `.x` property and
   `.x()` method).

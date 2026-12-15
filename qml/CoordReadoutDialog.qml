@@ -12,15 +12,15 @@ import "../js/coords.js" as Coords
 //   2. a pin dropped at the current map centre ("Pin")
 //
 // For each point both datums are shown: WGS 84 and PRS 92 (geographic
-// EPSG:4684 and PTM grid, zone picked from longitude). Read-only: nothing is
-// written to the project, no layers are created.
+// EPSG:4684 and PTM grid, zone picked from longitude). The dropped pin is
+// also shown on the map as a session-only memory layer (never saved).
 // ---------------------------------------------------------------------------
 
 Rectangle {
     id: overlay
 
     anchors.fill: parent
-    color: "#99000000"
+    color: overlay.darkTheme ? Qt.rgba(0, 0, 0, 0.35) : Qt.rgba(0, 0, 0, 0.5)
     visible: false
     z: 20000
 
@@ -28,6 +28,18 @@ Rectangle {
     property var mapCanvas: null
 
     property string statusText: ""
+
+    // ---- theme (QField's own dark/light appearance, followed live) ----------
+    property bool darkTheme: false
+
+    readonly property color cardColor: darkTheme ? Qt.rgba(0.12, 0.13, 0.15, 0.92) : Qt.rgba(0.98, 0.98, 0.98, 0.90)
+    readonly property color cardBorderColor: darkTheme ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.14)
+    readonly property color panelColor: darkTheme ? Qt.rgba(1, 1, 1, 0.07) : Qt.rgba(1, 1, 1, 0.78)
+    readonly property color panelBorderColor: darkTheme ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.10)
+    readonly property color textColor: darkTheme ? "#F1F1F1" : "#222222"
+    readonly property color secondaryTextColor: darkTheme ? "#C2C2C2" : "#555555"
+    readonly property color mutedTextColor: darkTheme ? "#A6A6A6" : "#666666"
+    readonly property color faintTextColor: darkTheme ? "#8C8C8C" : "#888888"
 
     // live GNSS
     property bool hasFix: false
@@ -58,6 +70,68 @@ Rectangle {
     function setStatus(message) {
         statusText = String(message);
         console.log("Coord readout: " + statusText);
+    }
+
+    // QField sets Application.styleHints.colorScheme from its own theme
+    // (including a forced Light/Dark choice); the platform call covers the
+    // case where the style hint is not exposed. No org.qfield.gui import.
+    function detectDarkTheme() {
+        var dark = false;
+        try {
+            var scheme = Application.styleHints.colorScheme;
+            if (scheme === Qt.ColorScheme.Dark) {
+                dark = true;
+            } else if (scheme === Qt.ColorScheme.Light) {
+                dark = false;
+            } else {
+                dark = platformUtilities.isSystemDarkTheme() === true;
+            }
+        } catch (e) {
+            try {
+                dark = platformUtilities.isSystemDarkTheme() === true;
+            } catch (e2) {
+                dark = false;
+            }
+        }
+        darkTheme = dark;
+    }
+
+    // ---------------------------------------------------------- pin marker
+
+    readonly property string pinLayerName: "COORD Pin"
+
+    // The pin is drawn as a temporary, session-only memory layer (one point
+    // in WGS 84) so it is visible on the map while you pan and zoom, with the
+    // dialog closed too. Nothing is saved to the project file.
+    function removePinMarker() {
+        try {
+            var old = qgisProject.mapLayersByName(pinLayerName);
+            for (var i = 0; i < old.length; i++) {
+                ProjectUtils.removeMapLayer(qgisProject, old[i]);
+            }
+        } catch (e) {
+            // layer registry may not expose the name lookup on old builds
+        }
+    }
+
+    function showPinMarker(lat, lon) {
+        removePinMarker();
+        try {
+            var json = JSON.stringify({
+                type: "FeatureCollection",
+                features: [{
+                    type: "Feature",
+                    properties: { label: "Pin" },
+                    geometry: { type: "Point", coordinates: [lon, lat] }
+                }]
+            });
+            var wgs = CoordinateReferenceSystemUtils.wgs84Crs();
+            var layer = LayerUtils.memoryLayerFromJsonString(pinLayerName, json, wgs);
+            if (!layer) return;
+            ProjectUtils.addMapLayer(qgisProject, layer);
+        } catch (e) {
+            // marker is a convenience: the numeric readout still works
+        }
     }
 
     // QgsPoint is a value type: x/y are properties in QML, but accept the
@@ -136,6 +210,7 @@ Rectangle {
     // ------------------------------------------------------------- live GNSS
 
     function refreshGnss() {
+        detectDarkTheme();
         var pos = null;
         try {
             pos = iface.positioning();
@@ -243,6 +318,7 @@ Rectangle {
         hasPin = true;
         pinRows = buildRows(pinLat, pinLon);
         pinState = "pinned at map centre";
+        showPinMarker(pinLat, pinLon);
         updateDelta();
         setStatus("Pin dropped.");
     }
@@ -252,6 +328,7 @@ Rectangle {
         pinRows = [];
         pinState = "No pin dropped";
         deltaText = "";
+        removePinMarker();
         setStatus("Pin cleared.");
     }
 
@@ -285,6 +362,7 @@ Rectangle {
 
     function show() {
         visible = true;
+        detectDarkTheme();
         statusText = "Pan the map to the spot, then press \"Drop pin here\".";
         refreshGnss();
         gnssTimer.restart();
@@ -320,9 +398,9 @@ Rectangle {
         height: Math.min(Math.max(overlay.height - 32, 300), 720)
         anchors.centerIn: parent
         radius: 14
-        color: "#FAFAFA"
+        color: overlay.cardColor
         border.width: 1
-        border.color: "#C8C8C8"
+        border.color: overlay.cardBorderColor
 
         ColumnLayout {
             anchors.fill: parent
@@ -337,6 +415,7 @@ Rectangle {
                     text: "Coordinate readout"
                     font.pixelSize: 18
                     font.bold: true
+                    color: overlay.textColor
                     Layout.fillWidth: true
                 }
 
@@ -363,9 +442,9 @@ Rectangle {
                     Rectangle {
                         Layout.fillWidth: true
                         radius: 8
-                        color: "#FFFFFF"
+                        color: overlay.panelColor
                         border.width: 1
-                        border.color: "#DDDDDD"
+                        border.color: overlay.panelBorderColor
                         implicitHeight: myCol.implicitHeight + 20
 
                         ColumnLayout {
@@ -381,13 +460,14 @@ Rectangle {
                                 Label {
                                     text: "My location"
                                     font.bold: true
+                                    color: overlay.textColor
                                     Layout.fillWidth: true
                                 }
 
                                 Label {
                                     text: overlay.myState
                                     font.pixelSize: 11
-                                    color: "#666666"
+                                    color: overlay.secondaryTextColor
                                 }
                             }
 
@@ -400,7 +480,7 @@ Rectangle {
                                     Label {
                                         text: modelData.label
                                         font.pixelSize: 11
-                                        color: "#777777"
+                                        color: overlay.mutedTextColor
                                         Layout.preferredWidth: 132
                                         elide: Text.ElideRight
                                     }
@@ -408,7 +488,7 @@ Rectangle {
                                     Label {
                                         text: modelData.value
                                         font.pixelSize: 12
-                                        color: "#222222"
+                                        color: overlay.textColor
                                         Layout.fillWidth: true
                                         wrapMode: Text.WrapAnywhere
                                     }
@@ -420,7 +500,7 @@ Rectangle {
                                 visible: overlay.myRows.length === 0
                                 text: "No GNSS fix yet. Turn positioning on and wait for a fix."
                                 font.pixelSize: 11
-                                color: "#888888"
+                                color: overlay.faintTextColor
                                 wrapMode: Text.WordWrap
                             }
 
@@ -436,9 +516,9 @@ Rectangle {
                     Rectangle {
                         Layout.fillWidth: true
                         radius: 8
-                        color: "#FFFFFF"
+                        color: overlay.panelColor
                         border.width: 1
-                        border.color: "#DDDDDD"
+                        border.color: overlay.panelBorderColor
                         implicitHeight: pinCol.implicitHeight + 20
 
                         ColumnLayout {
@@ -454,13 +534,14 @@ Rectangle {
                                 Label {
                                     text: "Pin (map centre)"
                                     font.bold: true
+                                    color: overlay.textColor
                                     Layout.fillWidth: true
                                 }
 
                                 Label {
                                     text: overlay.pinState
                                     font.pixelSize: 11
-                                    color: "#666666"
+                                    color: overlay.secondaryTextColor
                                 }
                             }
 
@@ -473,7 +554,7 @@ Rectangle {
                                     Label {
                                         text: modelData.label
                                         font.pixelSize: 11
-                                        color: "#777777"
+                                        color: overlay.mutedTextColor
                                         Layout.preferredWidth: 132
                                         elide: Text.ElideRight
                                     }
@@ -481,7 +562,7 @@ Rectangle {
                                     Label {
                                         text: modelData.value
                                         font.pixelSize: 12
-                                        color: "#222222"
+                                        color: overlay.textColor
                                         Layout.fillWidth: true
                                         wrapMode: Text.WrapAnywhere
                                     }
@@ -493,7 +574,7 @@ Rectangle {
                                 visible: !overlay.hasPin
                                 text: "Put the crosshair on the spot you need, leave the map still, then press \"Drop pin here\"."
                                 font.pixelSize: 11
-                                color: "#888888"
+                                color: overlay.faintTextColor
                                 wrapMode: Text.WordWrap
                             }
 
@@ -502,7 +583,7 @@ Rectangle {
                                 visible: overlay.deltaText !== ""
                                 text: overlay.deltaText
                                 font.pixelSize: 11
-                                color: "#555555"
+                                color: overlay.secondaryTextColor
                                 wrapMode: Text.WordWrap
                             }
 
@@ -537,7 +618,7 @@ Rectangle {
                 Layout.fillWidth: true
                 text: overlay.statusText
                 font.pixelSize: 12
-                color: "#333333"
+                color: overlay.textColor
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
