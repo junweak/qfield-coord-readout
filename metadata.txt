@@ -3,5 +3,5 @@ name=Coord Readout
 description=Show the coordinates of your live GNSS position and of a pin dropped at the map centre, as DMS, decimal degrees and grid (WGS 84 UTM and PRS 92 PTM zone auto-selected from longitude). Read-only: writes nothing to the project.
 author=Junweak
 icon=icon.svg
-version=1.1.0
+version=1.2.0
 homepage=https://github.com/junweak/qfield-coord-readout

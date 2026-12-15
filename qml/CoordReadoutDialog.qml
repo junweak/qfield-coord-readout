@@ -20,7 +20,7 @@ Rectangle {
     id: overlay
 
     anchors.fill: parent
-    color: overlay.darkTheme ? Qt.rgba(0, 0, 0, 0.35) : Qt.rgba(0, 0, 0, 0.5)
+    color: overlay.picking ? "transparent" : (overlay.darkTheme ? Qt.rgba(0, 0, 0, 0.35) : Qt.rgba(0, 0, 0, 0.5))
     visible: false
     z: 20000
 
@@ -56,6 +56,13 @@ Rectangle {
     property var pinRows: []
     property string pinState: "No pin dropped"
     property string deltaText: ""
+
+    // pin picking: target sits at the map centre, the map stays movable,
+    // OK captures the centre
+    property bool picking: false
+    property double pinMarkerX: 0
+    property double pinMarkerY: 0
+    property string pendingCoords: ""
 
     // ---------------------------------------------------------------- helpers
 
@@ -282,6 +289,73 @@ Rectangle {
         return null;
     }
 
+    // -------------------------------------------------------- pin picking
+    // Two-step placement: the target sits at the map centre (the centre of
+    // the map canvas, QField's crosshair spot), the map stays fully movable
+    // while you pan it, and OK captures whatever is at the centre.
+
+    // Screen position of the map centre, in overlay coordinates (the overlay
+    // fills the window; the map canvas may not, because of toolbars/margins).
+    function updatePinIndicatorPosition() {
+        try {
+            var ms = mapCanvas.mapSettings;
+            var c = ms.getCenter(true);
+            var scr = ms.coordinateToScreen(c);
+            var p = mapCanvas.mapToItem(overlay, Number(scr.x), Number(scr.y));
+            pinMarkerX = Number(p.x);
+            pinMarkerY = Number(p.y);
+        } catch (e) {
+            pinMarkerX = overlay.width / 2;
+            pinMarkerY = overlay.height / 2;
+        }
+    }
+
+    // WGS 84 lat/lon of the current map centre, or null.
+    function mapCentreWgs84() {
+        var ms = mapCanvas ? mapCanvas.mapSettings : null;
+        if (!ms) return null;
+        var centre = mapCentre();
+        if (!centre) return null;
+        try {
+            var wgs = GeometryUtils.reprojectPoint(centre, ms.destinationCrs,
+                                                   CoordinateReferenceSystemUtils.wgs84Crs());
+            var lat = ptY(wgs);
+            var lon = ptX(wgs);
+            if (isNaN(lat) || isNaN(lon)) return null;
+            return { lat: lat, lon: lon };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function refreshPending() {
+        if (!picking) {
+            pendingCoords = "";
+            return;
+        }
+        updatePinIndicatorPosition();
+        var c = mapCentreWgs84();
+        pendingCoords = c ? Coords.formatDD2(c.lat, c.lon) : "map centre not convertible to WGS 84";
+    }
+
+    function startPicking() {
+        picking = true;
+        refreshPending();
+        setStatus("Move the map under the pin, then press OK.");
+    }
+
+    function cancelPicking() {
+        picking = false;
+        pendingCoords = "";
+        setStatus("Pin not changed.");
+    }
+
+    function confirmPin() {
+        picking = false;
+        pendingCoords = "";
+        dropPin();
+    }
+
     function dropPin() {
         var ms = mapCanvas ? mapCanvas.mapSettings : null;
         if (!ms) {
@@ -360,16 +434,26 @@ Rectangle {
 
     // -------------------------------------------------------------- lifecycle
 
+    function tick() {
+        detectDarkTheme();
+        refreshGnss();
+        refreshPending();
+    }
+
     function show() {
         visible = true;
+        picking = false;
+        pendingCoords = "";
         detectDarkTheme();
-        statusText = "Pan the map to the spot, then press \"Drop pin here\".";
+        statusText = "Press \"Drop pin…\", move the map, then OK to capture.";
         refreshGnss();
         gnssTimer.restart();
     }
 
     function hide() {
         visible = false;
+        picking = false;
+        pendingCoords = "";
         gnssTimer.stop();
     }
 
@@ -378,7 +462,7 @@ Rectangle {
         interval: 500
         repeat: true
         running: false
-        onTriggered: overlay.refreshGnss()
+        onTriggered: overlay.tick()
     }
 
     // Off-screen TextEdit used only to drive the system clipboard.
@@ -391,20 +475,79 @@ Rectangle {
 
     // -------------------------------------------------------------------- UI
 
+    // Centre target: shown only while picking. Sits at the map centre (the
+    // crosshair spot) and stays put on screen while the map moves underneath.
+    Item {
+        id: centrePin
+        visible: overlay.picking
+        z: 3
+        width: 48
+        height: 48
+        x: overlay.pinMarkerX - width / 2
+        y: overlay.pinMarkerY - height / 2
+
+        // outer white ring
+        Rectangle {
+            anchors.centerIn: parent
+            width: 32
+            height: 32
+            radius: 16
+            color: "transparent"
+            border.width: 3
+            border.color: "#FFFFFF"
+        }
+
+        // inner blue ring
+        Rectangle {
+            anchors.centerIn: parent
+            width: 22
+            height: 22
+            radius: 11
+            color: "transparent"
+            border.width: 2
+            border.color: "#1565C0"
+        }
+
+        // ticks N / S / E / W
+        Rectangle { x: 23; y: 0; width: 2; height: 8; color: "#FFFFFF" }
+        Rectangle { x: 23; y: 40; width: 2; height: 8; color: "#FFFFFF" }
+        Rectangle { x: 0; y: 23; width: 8; height: 2; color: "#FFFFFF" }
+        Rectangle { x: 40; y: 23; width: 8; height: 2; color: "#FFFFFF" }
+
+        // centre dot
+        Rectangle {
+            anchors.centerIn: parent
+            width: 8
+            height: 8
+            radius: 4
+            color: "#1565C0"
+            border.width: 2
+            border.color: "#FFFFFF"
+        }
+    }
+
+    // -- readout panel (normal mode) ------------------------------------------
+    // Compact: anchored to the bottom, height follows the content instead of
+    // filling the screen, so the map above stays visible and touchable.
     Rectangle {
         id: card
+        visible: !overlay.picking
 
-        width: Math.min(Math.max(overlay.width - 20, 280), 520)
-        height: Math.min(Math.max(overlay.height - 32, 300), 720)
-        anchors.centerIn: parent
+        width: Math.min(Math.max(overlay.width - 24, 280), 400)
+        height: inner.implicitHeight + 24
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
         radius: 14
         color: overlay.cardColor
         border.width: 1
         border.color: overlay.cardBorderColor
 
         ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 12
+            id: inner
+            x: 12
+            y: 12
+            width: parent.width - 24
             spacing: 8
 
             RowLayout {
@@ -413,7 +556,7 @@ Rectangle {
 
                 Label {
                     text: "Coordinate readout"
-                    font.pixelSize: 18
+                    font.pixelSize: 16
                     font.bold: true
                     color: overlay.textColor
                     Layout.fillWidth: true
@@ -421,6 +564,8 @@ Rectangle {
 
                 Button {
                     text: "✕"
+                    topPadding: 4
+                    bottomPadding: 4
                     onClicked: overlay.hide()
                 }
             }
@@ -429,14 +574,15 @@ Rectangle {
                 id: scroller
 
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.preferredHeight: Math.min(contentCol.implicitHeight, overlay.height * 0.55)
                 clip: true
                 contentWidth: availableWidth
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                 ColumnLayout {
+                    id: contentCol
                     width: scroller.availableWidth
-                    spacing: 10
+                    spacing: 8
 
                     // -- my location -----------------------------------------
                     Rectangle {
@@ -445,14 +591,14 @@ Rectangle {
                         color: overlay.panelColor
                         border.width: 1
                         border.color: overlay.panelBorderColor
-                        implicitHeight: myCol.implicitHeight + 20
+                        implicitHeight: myCol.implicitHeight + 16
 
                         ColumnLayout {
                             id: myCol
-                            x: 10
-                            y: 10
-                            width: parent.width - 20
-                            spacing: 6
+                            x: 8
+                            y: 8
+                            width: parent.width - 16
+                            spacing: 4
 
                             RowLayout {
                                 Layout.fillWidth: true
@@ -479,9 +625,9 @@ Rectangle {
 
                                     Label {
                                         text: modelData.label
-                                        font.pixelSize: 11
+                                        font.pixelSize: 10
                                         color: overlay.mutedTextColor
-                                        Layout.preferredWidth: 132
+                                        Layout.preferredWidth: 112
                                         elide: Text.ElideRight
                                     }
 
@@ -507,6 +653,8 @@ Rectangle {
                             Button {
                                 text: "Copy my location"
                                 enabled: overlay.myRows.length > 0
+                                topPadding: 4
+                                bottomPadding: 4
                                 onClicked: overlay.copyRows("My location", overlay.myRows)
                             }
                         }
@@ -519,14 +667,14 @@ Rectangle {
                         color: overlay.panelColor
                         border.width: 1
                         border.color: overlay.panelBorderColor
-                        implicitHeight: pinCol.implicitHeight + 20
+                        implicitHeight: pinCol.implicitHeight + 16
 
                         ColumnLayout {
                             id: pinCol
-                            x: 10
-                            y: 10
-                            width: parent.width - 20
-                            spacing: 6
+                            x: 8
+                            y: 8
+                            width: parent.width - 16
+                            spacing: 4
 
                             RowLayout {
                                 Layout.fillWidth: true
@@ -553,9 +701,9 @@ Rectangle {
 
                                     Label {
                                         text: modelData.label
-                                        font.pixelSize: 11
+                                        font.pixelSize: 10
                                         color: overlay.mutedTextColor
-                                        Layout.preferredWidth: 132
+                                        Layout.preferredWidth: 112
                                         elide: Text.ElideRight
                                     }
 
@@ -572,7 +720,7 @@ Rectangle {
                             Label {
                                 Layout.fillWidth: true
                                 visible: !overlay.hasPin
-                                text: "Put the crosshair on the spot you need, leave the map still, then press \"Drop pin here\"."
+                                text: "Press \"Drop pin…\": a target appears at the centre of the map. Move the map under it, then press OK to capture."
                                 font.pixelSize: 11
                                 color: overlay.faintTextColor
                                 wrapMode: Text.WordWrap
@@ -589,22 +737,28 @@ Rectangle {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 6
 
                                 Button {
-                                    text: "Drop pin here"
-                                    onClicked: overlay.dropPin()
+                                    text: "Drop pin…"
+                                    topPadding: 4
+                                    bottomPadding: 4
+                                    onClicked: overlay.startPicking()
                                 }
 
                                 Button {
                                     text: "Copy pin"
                                     enabled: overlay.pinRows.length > 0
+                                    topPadding: 4
+                                    bottomPadding: 4
                                     onClicked: overlay.copyRows("Pin (map centre)", overlay.pinRows)
                                 }
 
                                 Button {
                                     text: "Clear"
                                     enabled: overlay.hasPin
+                                    topPadding: 4
+                                    bottomPadding: 4
                                     onClicked: overlay.clearPin()
                                 }
                             }
@@ -613,14 +767,14 @@ Rectangle {
                 }
             }
 
-            // -- status + close ------------------------------------------------
+            // -- status --------------------------------------------------------
             Label {
                 Layout.fillWidth: true
                 text: overlay.statusText
-                font.pixelSize: 12
-                color: overlay.textColor
+                font.pixelSize: 11
+                color: overlay.secondaryTextColor
                 wrapMode: Text.WordWrap
-                maximumLineCount: 3
+                maximumLineCount: 2
                 elide: Text.ElideRight
             }
 
@@ -631,7 +785,70 @@ Rectangle {
 
                 Button {
                     text: "Close"
+                    topPadding: 4
+                    bottomPadding: 4
                     onClicked: overlay.hide()
+                }
+            }
+        }
+    }
+
+    // -- pick bar (picking mode) ----------------------------------------------
+    // Slim bar at the bottom while the map is panned under the centre target.
+    // The rest of the screen is the live map: no dim, no tap catcher.
+    Rectangle {
+        id: pickBar
+        visible: overlay.picking
+
+        width: Math.min(Math.max(overlay.width - 24, 280), 400)
+        height: pickCol.implicitHeight + 20
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        radius: 14
+        color: overlay.cardColor
+        border.width: 1
+        border.color: overlay.cardBorderColor
+
+        ColumnLayout {
+            id: pickCol
+            x: 10
+            y: 10
+            width: parent.width - 20
+            spacing: 6
+
+            Label {
+                Layout.fillWidth: true
+                text: "Move the map under the pin, then press OK to capture."
+                font.pixelSize: 13
+                font.bold: true
+                color: overlay.textColor
+                wrapMode: Text.WordWrap
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: overlay.pendingCoords
+                font.pixelSize: 12
+                color: overlay.secondaryTextColor
+                wrapMode: Text.WrapAnywhere
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Button {
+                    text: "Cancel"
+                    Layout.fillWidth: true
+                    onClicked: overlay.cancelPicking()
+                }
+
+                Button {
+                    text: "OK"
+                    Layout.fillWidth: true
+                    highlighted: true
+                    onClicked: overlay.confirmPin()
                 }
             }
         }

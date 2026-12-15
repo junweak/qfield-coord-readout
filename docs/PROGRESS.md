@@ -2,6 +2,27 @@
 
 ## Done
 
+- 2026-12-15 — v1.2.0: centre-target picking with OK, compact bottom panel
+  - **Complaint**: the panel covered most of the display and the pin was
+    captured immediately at the map centre with no chance to fine-position.
+  - **Two-step pin placement**: `Drop pin…` (`startPicking()`) shows a
+    ring + crosshair target at the map centre (`coordinateToScreen(getCenter(true))`
+    mapped into the overlay via `mapCanvas.mapToItem(overlay, x, y)`, refreshed
+    each tick), hides the readout card and the dim, and shows only a slim
+    bottom bar with live WGS 84 DD of the map centre and **Cancel / OK**.
+    The map stays fully movable: transparent full-screen overlay, no tap
+    catcher, no dim. `OK` (`confirmPin()`) sets `picking = false` and calls
+    `dropPin()` which captures the current map centre, builds the rows and
+    adds the `COORD Pin` marker layer. `Cancel` leaves the previous pin
+    untouched. `hide()`/`show()` also cancel picking. `tick()` refreshes
+    theme + GNSS + pending centre.
+  - **Compact panel**: card is bottom-anchored (`bottomMargin: 16`), width
+    min(max(w-24, 280), 400), height = content (`inner.implicitHeight + 24`)
+    instead of fixed up-to-720; inner list in a ScrollView capped at 55% of
+    the screen height; smaller paddings, fonts and buttons; row label width
+    112. The map above stays visible/touchable.
+  - Tests unchanged (37). qmllint clean apart from expected warnings.
+
 - 2026-12-15 — v1.1.0: visible pin + theme-aware translucent panel
   - **Pin marker on the map**: `dropPin()` now adds a session-only memory
     layer `COORD Pin` (one point feature, WGS 84) via
@@ -52,11 +73,12 @@
 ## Next
 
 - Install on the phone from
-  `https://github.com/junweak/qfield-coord-readout/releases/latest/download/coord-readout-v1.1.0.zip`,
+  `https://github.com/junweak/qfield-coord-readout/releases/latest/download/coord-readout-v1.2.0.zip`,
   enable it, check the COORD button opens the panel.
-- Verify v1.1.0 on device: `COORD Pin` marker layer appears on Drop pin,
-  disappears on Clear; panel follows QField light/dark appearance and lets
-  the map show faintly through (90 % opacity).
+- Verify v1.2.0 on device: `Drop pin…` shows the centre target and slim bar
+  with the map still pan/zoom-able; OK captures the map centre and adds the
+  `COORD Pin` marker; Cancel keeps the old pin; panel is compact (bottom
+  anchored, content height) and follows QField light/dark appearance.
 - Verify `GeometryUtils.reprojectPoint` returns a `QgsPoint` whose `x`/`y`
   read correctly in QML on QField 4.x (code accepts both `.x` property and
   `.x()` method).

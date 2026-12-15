@@ -23,7 +23,7 @@ as a session-only `COORD Pin` memory layer (never saved).
 
 ```powershell
 node test/coords.test.js                                  # 37 assertions, no deps
-.\build.ps1 -Version 1.1.0                                # -> dist/coord-readout-v1.1.0.zip
+.\build.ps1 -Version 1.2.0                                # -> dist/coord-readout-v1.2.0.zip
 & "$env:LOCALAPPDATA\Programs\Python\Python313\Lib\site-packages\PySide6\qmllint.exe" main.qml qml\CoordReadoutDialog.qml
 ```
 
@@ -62,7 +62,11 @@ org.qfield.core" and "Unqualified access" warnings — inherent to QField plugin
 - Don't call methods on `QgsCoordinateReferenceSystem` from QML (none are
   Q_INVOKABLE); pass CRS value types straight to `GeometryUtils`.
 - Don't cover the map with a tap catcher for the pin — the pin is the map
-  centre, which leaves QField's own gestures untouched.
+  centre, which leaves QField's own gestures untouched. Picking mode
+  (`picking == true`) must keep the map fully movable: transparent full-screen
+  overlay (no dim), readout card hidden, only the centre target, a slim bottom
+  bar with Cancel/OK, and live map-centre coordinates. OK calls `dropPin()` to
+  capture; Cancel must not touch the existing pin.
 - Don't write to the project or request file/storage access — this plugin is a
   pure readout. The only layer it may create is the session-only `COORD Pin`
   memory layer (removed on Clear, never saved): keep it that way.
